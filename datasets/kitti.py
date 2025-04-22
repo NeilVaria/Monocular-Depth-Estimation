@@ -5,6 +5,7 @@ from torch.utils.data import Dataset
 from PIL import Image
 import cv2
 from torchvision import transforms
+import torch.nn.functional as F
 
 class KittiEigenDataset(Dataset):
     def __init__(self, data_path, split='eigen_zhou', transform=None, pseudo_depth_dir=None):
@@ -92,14 +93,11 @@ class KittiEigenDataset(Dataset):
             
             if os.path.exists(depth_path):
                 depth = cv2.imread(depth_path, cv2.IMREAD_UNCHANGED).astype(np.float32)
-                depth = depth / 256.0  # Convert to meters
-                depth = torch.from_numpy(depth).float()  # shape: (H, W)
-                # Add a channel dimension and resize to fixed resolution (375x1242)
-                depth = depth.unsqueeze(0).unsqueeze(0)  # (1, 1, H, W)
-                depth = F.interpolate(depth, size=(375, 1242), mode='nearest')
-                depth = depth.squeeze(0)  # now shape: (1, 375, 1242)
+                depth = depth / 35.0                         # ← use the same 35 scale
+                depth = torch.from_numpy(depth).float()      # (H,W) = 364×1242
+                depth = depth.unsqueeze(0)                  # (1,H,W)  [channel dim only]
             else:
-                depth = torch.zeros((1, img.height, img.width), dtype=torch.float)
+                depth = torch.zeros((1, 364, 1242))
                 
             if os.path.exists(features_path):
                 features = np.load(features_path)

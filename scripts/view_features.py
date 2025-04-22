@@ -3,7 +3,7 @@ import matplotlib.pyplot as plt
 import math
 
 # Path to your saved feature file (.npz)
-features_file = "scripts/0000000015 .npz"
+features_file = "scripts/0000000015.npz"
 
 # Load the saved features
 features = np.load(features_file)
