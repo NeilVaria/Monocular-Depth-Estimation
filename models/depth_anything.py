@@ -22,7 +22,7 @@ logging.basicConfig(
 logger = logging.getLogger("DepthAnythingV2")
 
 class DepthAnythingV2:
-    def __init__(self, model_name="depth-anything/Depth-Anything-V2-Small-hf", debug=False):
+    def __init__(self, model_name="depth-anything/Depth-Anything-V2-Base-hf", debug=False):
         """
         Initialize the DepthAnythingV2 model.
         
@@ -38,22 +38,25 @@ class DepthAnythingV2:
         # Check for GPU availability
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-        self.model.eval()
+        self.model.half().eval()
 
+        try:
+            self.model = torch.compile(
+                self.model, backend="inductor", mode="reduce-overhead"
+            )
+        except Exception:
+            pass
 
         if self.device.type == "cuda":
-            memory_before = torch.cuda.memory_allocated() / 1024**2
-
+            torch.backends.cudnn.benchmark        = True
+            torch.backends.cuda.matmul.allow_tf32 = True
             self.amp_enabled = True
-            if hasattr(torch.backends.cudnn, 'benchmark'):
-                torch.backends.cudnn.benchmark = True
+            self.model.to(self.device)
 
-            self.model.to(self.device)
-            memory_after = torch.cuda.memory_allocated() / 1024**2
-            logger.info(f"Model loaded to GPU. Memory usage: {memory_after - memory_before:.2f} MB")
+            print("✓  CUDA fp16 enabled")
         else:
+            print("✓  CPU fallback – will be slow!")
             self.model.to(self.device)
-            logger.info("Model loaded to CPU")
     
     def extract_feature_maps(self, pixel_values: torch.Tensor) -> List[torch.Tensor]:
         """
@@ -98,7 +101,7 @@ class DepthAnythingV2:
         return spatial_feature_maps
     
 
-    def predict_depth_batch(self, image_paths, return_features=True):
+    def predict_depth_batch(self, images, return_features=True):
         """
         Process a list of image paths as a batch and return depth maps and, optionally, reconstructed feature maps.
         
@@ -115,9 +118,8 @@ class DepthAnythingV2:
         # Define a fixed size (width, height) that is divisible by the patch size.
         fixed_size = (1242, 364)  # e.g., ensure both dimensions are divisible by patch_size (if patch_size=14, for instance)
         
-        # Load and resize all images.
-        images = [Image.open(path).convert("RGB").resize(fixed_size, Image.BILINEAR) for path in image_paths]        
-        # Process images as a batch.
+        # # Load and resize all images.
+        images = [img.resize(fixed_size, Image.BILINEAR) if img.size != fixed_size else img for img in images]        # Process images as a batch.
         inputs = self.processor(images=images, return_tensors="pt").to(self.device, non_blocking=True)
         
         with torch.no_grad():

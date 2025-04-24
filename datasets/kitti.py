@@ -1,125 +1,108 @@
 import os
-import numpy as np
 import torch
 from torch.utils.data import Dataset
 from PIL import Image
-import cv2
 from torchvision import transforms
-import torch.nn.functional as F
 
 class KittiEigenDataset(Dataset):
-    def __init__(self, data_path, split='eigen_zhou', transform=None, pseudo_depth_dir=None):
+    def __init__(self,
+                 data_path: str,
+                 split: str = 'eigen_zhou',
+                 transform=None,
+                 depth_dir: str = None,
+                 feature_dir: str = None):
         """
         KITTI Dataset for depth estimation using Monodepth2 splits.
 
         Args:
-            data_path (str): Path to the KITTI dataset directory.
+            data_path (str): Path to the KITTI raw images.
             split (str): 'eigen_zhou', 'eigen_full', etc.
-            transform (callable, optional): Transform to be applied on the image sample.
-            pseudo_depth_dir (str, optional): If provided, load teacher-generated depth maps from this directory.
+            transform (callable, optional): Transform to be applied on each image.
+            depth_dir (str, optional): Root dir containing teacher depth tensors under depth/... (.pt files)
+            feature_dir (str, optional): Root dir containing teacher feature tensors under features/... (.pt files)
         """
-        self.data_path = data_path
-        self.split = split
-        self.transform = transform
-        self.pseudo_depth_dir = pseudo_depth_dir
-        
-        # Find monodepth directory (assumed to be parent of data_path)
+        self.data_path   = data_path
+        self.split       = split
+        self.transform   = transform or transforms.Compose([
+            transforms.ToTensor(),
+            transforms.Normalize(mean=[0.485, 0.456, 0.406],
+                                 std=[0.229, 0.224, 0.225])
+        ])
+        self.depth_dir   = depth_dir
+        self.feature_dir = feature_dir
+
+        # locate the Monodepth2 splits folder (assumed sibling of data_path)
         monodepth_dir = os.path.dirname(os.path.dirname(__file__))
-        splits_dir = os.path.join(monodepth_dir, "monodepth", "splits")
-        
-        # Load filenames from monodepth split
-        split_file = os.path.join(splits_dir, split, "train_files.txt")
-        if not os.path.exists(split_file):
+        splits_dir    = os.path.join(monodepth_dir, "monodepth", "splits")
+        split_file    = os.path.join(splits_dir, split, "train_files.txt")
+        if not os.path.isfile(split_file):
             raise FileNotFoundError(f"Split file not found at {split_file}")
-        
         with open(split_file, 'r') as f:
-            self.filenames = [line.strip() for line in f.readlines()]
-        
-        # Image directory is the data_path
-        self.image_dir = data_path
-        
-        # Default transform if none provided
-        if self.transform is None:
-            self.transform = transforms.Compose([
-                transforms.ToTensor(),
-                transforms.Normalize(mean=[0.485, 0.456, 0.406], 
-                                     std=[0.229, 0.224, 0.225])
-            ])
+            self.filenames = [l.strip() for l in f]
 
     def __len__(self):
         return len(self.filenames)
-    
+
     def __getitem__(self, idx):
-        # Parse the filename from monodepth format: folder frame_id side
-        line = self.filenames[idx].split()
-        folder = line[0]
-        frame_id = int(line[1])
-        side = line[2]
-        
-        # Convert side to camera ID (l->image_02, r->image_03)
-        camera_id = "image_02" if side == "l" else "image_03"
-        
-        # Construct image path following KITTI raw data format
-        img_path = os.path.join(
-            self.data_path,
-            folder,
-            f"{camera_id}/data",
-            f"{frame_id:010d}.jpg"
-        )
-        
-        # Save the filename in a format that matches the directory structure for saving
-        relative_path = os.path.join(
-            folder,
-            f"{camera_id}/data",
-            f"{frame_id:010d}.jpg"
-        )
-        
-        # Load the RGB image
+        # parse monodepth line: folder frame_id side
+        folder, frame_str, side = self.filenames[idx].split()
+        frame_id = int(frame_str)
+        cam      = 'image_02' if side == 'l' else 'image_03'
+
+        # build relative path: e.g. "2011_09_26/.../data/0000000005.jpg"
+        rel_img_path = os.path.join(folder, f"{cam}/data", f"{frame_id:010d}.jpg")
+        img_path     = os.path.join(self.data_path, rel_img_path)
+
+        # load image
         try:
             img = Image.open(img_path).convert('RGB')
         except FileNotFoundError:
-            # Try PNG if JPG not found
-            img_path_png = img_path.replace('.jpg', '.png')
-            if os.path.exists(img_path_png):
-                img = Image.open(img_path_png).convert('RGB')
+            # try .png fallback
+            alt = img_path.replace('.jpg', '.png')
+            if os.path.exists(alt):
+                img = Image.open(alt).convert('RGB')
             else:
-                raise FileNotFoundError(f"Could not find image at {img_path} or {img_path_png}")
-        
-        # Process depth map: If pseudo depth directory is provided, load teacher-generated depth.
-        if self.pseudo_depth_dir is not None:
-            depth_path = os.path.join(self.pseudo_depth_dir, "depth", relative_path)
-            features_path = os.path.join(self.pseudo_depth_dir, "features", 
-                                        relative_path.split('.')[0] + ".npz")
-            
-            if os.path.exists(depth_path):
-                depth = cv2.imread(depth_path, cv2.IMREAD_UNCHANGED).astype(np.float32)
-                depth = depth / 35.0                         # ← use the same 35 scale
-                depth = torch.from_numpy(depth).float()      # (H,W) = 364×1242
-                depth = depth.unsqueeze(0)                  # (1,H,W)  [channel dim only]
+                raise
+
+        # apply image transform
+        img_t = self.transform(img)
+
+        # helper: derive base path (no extension) so we can swap in .pt
+        rel_base = os.path.splitext(rel_img_path)[0]
+
+        # --- Load teacher depth (torch tensor) ---
+        if self.depth_dir:
+            depth_path_pt = os.path.join(self.depth_dir, 'depth', rel_base + '.pt')
+            if os.path.exists(depth_path_pt):
+                depth = torch.load(depth_path_pt)           # assume shape [1, H, W] or [H, W]
+
+                # Normalize depth to [0, 1] range according to KITTI Eigen–Zhou
+                depth = torch.clamp(depth, min=0.0, max=80.0)
+                depth = depth/80.0                         # scale to [0,1]]
+
+                if depth.ndim == 2:                         # make sure it's [1, H, W]
+                    depth = depth.unsqueeze(0)
             else:
-                depth = torch.zeros((1, 364, 1242))
-                
-            if os.path.exists(features_path):
-                features = np.load(features_path)
-                features_dict = {k: torch.from_numpy(v) for k, v in features.items()}
-            else:
-                features_dict = None
+                # fallback zero‐tensor same size as Eigen–Zhou (364×1242)
+                depth = torch.zeros((1, 364, 1242), dtype=torch.float32)
         else:
-            # If no teacher pseudo-depth provided, create a dummy depth map resized to fixed resolution.
-            depth = torch.zeros((1, 375, 1242), dtype=torch.float)
-            features_dict = None
-        
-        # Apply image transforms
-        if self.transform:
-            img = self.transform(img)
-        
+            depth = torch.zeros((1, 364, 1242), dtype=torch.float32)
+
+        # --- Load teacher features (torch tensor dict) ---
+        features_dict = None
+        if self.feature_dir:
+            feat_path_pt = os.path.join(self.feature_dir, 'features', rel_base + '.pt')
+            if os.path.exists(feat_path_pt):
+                features_dict = torch.load(feat_path_pt)
+                # expect a dict of Tensors
+            # else: leave features_dict as None
+
         sample = {
-            'image': img, 
-            'depth': depth, 
-            'filename': relative_path,
+            'image': img_t,
+            'depth': depth,
+            'filename': rel_img_path
         }
-        
         if features_dict is not None:
             sample['features'] = features_dict
-        
+
         return sample

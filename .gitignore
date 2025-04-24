@@ -22,3 +22,8 @@ __pycache__/
 *.tar.xz
 
 /losses
+/results.txt
+/kd_tune_small_trials.csv
+/kd_tune_small_best_params.json
+/kd_tune_small_history.html
+/kd_tune_small_importances.html
