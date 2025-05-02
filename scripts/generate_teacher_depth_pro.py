@@ -1,19 +1,20 @@
 #!/usr/bin/env python
 """
 generate_teacher_depth_pro.py
-Create Depth-Pro pseudo-depth tensors and per-patch (channel-mean) feature maps
-for the KITTI Eigen split – half-precision end-to-end, no full-res feature saving,
-and save each image’s features as a dict {layer_i: feature_map} at 23×78 resolution.
+Create Depth-Pro pseudo-depth tensors and FULL 24x24 intermediate feature maps
+(all channels) for the KITTI Eigen split. Saves features as 
+dict {layer_i: feature_map (D, 24, 24)}.
 """
 import os
 import argparse
 import torch
-import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
+from PIL import Image 
 
-from datasets.kitti import KittiEigenDataset
-from models.depth_pro import DepthProTeacher
+# Make sure this points to the file containing the updated DepthProTeacher class
+from models.depth_pro import DepthProTeacher 
+from datasets.kitti import KittiEigenDataset 
 
 def identity(img):
     # no-op transform: return raw PIL image
@@ -27,23 +28,24 @@ def collate_pil(batch):
 
 @torch.inference_mode()
 def main():
-    p = argparse.ArgumentParser()
+    p = argparse.ArgumentParser(description="Generate DepthPro teacher depth & FULL 24x24 features.")
     p.add_argument("--data_path",   required=True,
-                   help="root of KITTI raw images")
-    p.add_argument("--out_dir",     required=True,
-                   help="where to write depth/ and features/ subfolders")
+                     help="root of KITTI raw images")
+    p.add_argument("--out_dir",     required=True, 
+                     help="where to write depth/ and features/ subfolders")
     p.add_argument("--batch_size",  type=int, default=4)
-    p.add_argument("--split",       default="eigen_zhou")
-    p.add_argument("--num_workers", type=int, default=0)
+    p.add_argument("--split",       default="eigen_zhou", 
+                     choices=["eigen_zhou", "eigen_full"]) 
+    p.add_argument("--num_workers", type=int, default=8) 
     args = p.parse_args()
 
     # --- Dataset & Loader ---
     ds = KittiEigenDataset(
         data_path   = args.data_path,
         split       = args.split,
-        transform   = identity,
-        depth_dir   = None,
-        feature_dir = None,
+        transform   = identity, 
+        depth_dir   = None, 
+        feature_dir = None, 
     )
     loader = DataLoader(
         ds,
@@ -51,100 +53,90 @@ def main():
         shuffle         = False,
         num_workers     = args.num_workers,
         pin_memory      = True,
-        prefetch_factor = 2,
         collate_fn      = collate_pil,
+        prefetch_factor = 2 if args.num_workers > 0 else None,
     )
 
     # --- Teacher model ---
-    teacher = DepthProTeacher()
-    teacher.model = teacher.model.half().eval()
-    try:
-        teacher.model = torch.compile(
-            teacher.model, backend="inductor", mode="reduce-overhead"
-        )
-    except Exception:
-        pass
-
-    device = teacher.device
-    if device.type == "cuda":
-        torch.backends.cudnn.benchmark        = True
-        torch.backends.cuda.matmul.allow_tf32 = True
-        print("✓  CUDA fp16 enabled")
-    else:
-        print("✓  CPU fallback – will be slow!")
+    # Instantiate the class using DepthForEstimation model now
+    print("Initializing DepthProTeacher (using head model)...")
+    teacher = DepthProTeacher() 
+    if teacher.device.type == "cuda":
+         torch.backends.cudnn.benchmark        = True
+         torch.backends.cuda.matmul.allow_tf32 = True
+         print("✓ CUDA backend optimizations enabled")
+    print(f"Teacher initialized on device: {teacher.device}")
 
     # --- Output folders ---
     depth_root = os.path.join(args.out_dir, "depth")
-    feat_root  = os.path.join(args.out_dir, "features")
+    feat_root  = os.path.join(args.out_dir, "features") 
     os.makedirs(depth_root, exist_ok=True)
     os.makedirs(feat_root,  exist_ok=True)
+    print(f"Outputting depth to: {depth_root}")
+    print(f"Outputting features to: {feat_root}")
 
-    pbar = tqdm(total=len(ds), desc="Generating", unit="img")
 
-    for batch in loader:
-        imgs = batch["image"]      # list of PIL images
-        rels = batch["filename"]   # list of relative paths
+    pbar = tqdm(total=len(ds), desc=f"Generating {args.split}", unit="img")
 
-        # ---- preprocess → half-precision, channel-last
-        inputs = teacher.processor(images=imgs, return_tensors="pt")
-        pix = inputs["pixel_values"].to(
-            device,
-            dtype=torch.float16,
-            non_blocking=True,
-            memory_format=torch.channels_last
-        )  # (B,3,H,W)
+    for batch_idx, batch in enumerate(loader): 
+        imgs = batch["image"]   
+        rels = batch["filename"] 
 
-        # ---- forward
-        outs = teacher.model(pix, output_hidden_states=True)
-
-        # ---- depths: list of H×W → half + CPU
-        dp = teacher.processor.post_process_depth_estimation(
-            outs,
-            target_sizes=[im.size[::-1] for im in imgs]
-        )
-        depths = [d["predicted_depth"].half().cpu() for d in dp]
-
-        # ---- per-patch channel-mean features at 23×78
-        hs         = outs.hidden_states[1:]                   # tuple of 24 layers: each (B, gh*gw, D)
-        patch_size = teacher.model.config.patch_size          # e.g. 16
-        B, _, H_in, W_in = pix.shape
-        gh, gw     = H_in // patch_size, W_in // patch_size   # → expected (23,78)
-
-        # build one-channel map per layer
-        maps = []
-        for h in hs:
-            # h[:,1:,:] → (B, gh*gw, D) → reshape to (B, gh, gw, D) → mean→ (B, gh, gw)
-            feat = (
-                h[:, 1:, :]
-                 .reshape(B, gh, gw, -1)
-                 .mean(dim=-1)
-            )
-            maps.append(feat)
-
-        # stack into (B, num_layers, gh, gw), then half‐precision + CPU
-        patch_feats = torch.stack(maps, dim=1).half().cpu()
+        try:
+             # ---- Use the predict_batch method ----
+             # Expects depths and the list of full feature layers
+             depths, list_of_full_feature_layers = teacher.predict_batch(imgs) # <-- Expect both again
+             
+        except Exception as e:
+             print(f"\nError processing batch {batch_idx+1} starting with {rels[0]}: {e}")
+             pbar.update(len(imgs))
+             continue 
 
         # --- Save per-image ---
-        for b, rel in enumerate(rels):
-            # 1) depth
-            out_d = os.path.join(depth_root, rel).replace(".jpg", ".pt")
+        # Use length of depths list to determine successfully processed items in batch
+        batch_size_processed = len(depths) 
+
+        if not list_of_full_feature_layers: 
+             # Save only depths if features failed/were not extracted
+             for b in range(batch_size_processed):
+                 rel = rels[b]
+                 out_d = os.path.join(depth_root, rel).replace(".jpg", ".pt").replace(".png", ".pt")
+                 os.makedirs(os.path.dirname(out_d), exist_ok=True)
+                 torch.save(depths[b].half(), out_d) 
+             pbar.update(len(imgs))
+             continue
+
+        # --- If features were extracted, save both ---
+        num_layers = len(list_of_full_feature_layers)
+
+        for b in range(batch_size_processed):
+            rel = rels[b]
+            
+            # 1) depth (save as half)
+            out_d = os.path.join(depth_root, rel).replace(".jpg", ".pt").replace(".png", ".pt")
             os.makedirs(os.path.dirname(out_d), exist_ok=True)
-            torch.save(depths[b], out_d)
+            torch.save(depths[b].half(), out_d) 
 
-            # 2) dict of single-channel 23×78 maps
-            out_f = os.path.join(feat_root, rel).replace(".jpg", ".pt")
+            # 2) dict of FULL multi-channel feature maps (save as half)
+            out_f = os.path.join(feat_root, rel).replace(".jpg", ".pt").replace(".png", ".pt")
             os.makedirs(os.path.dirname(out_f), exist_ok=True)
+            
+            feat_dict = {}
+            for i in range(num_layers):
+                # list_of_full_feature_layers[i] is shape (B, D, 24, 24), CPU tensor
+                if b < list_of_full_feature_layers[i].shape[0]: 
+                     # Extract the full feature map for image 'b' from layer 'i'
+                     feat_map_for_img_b = list_of_full_feature_layers[i][b] # Shape (D, 24, 24)
+                     # *** Save the full D x 24 x 24 tensor ***
+                     feat_dict[f"layer_{i}"] = feat_map_for_img_b.half() # Save as half precision
+                
+            if feat_dict: 
+                 torch.save(feat_dict, out_f)
 
-            feat_dict = {
-                f"layer_{i}": patch_feats[b, i]
-                for i in range(patch_feats.size(1))
-            }
-            torch.save(feat_dict, out_f)
-
-        pbar.update(len(imgs))
+        pbar.update(len(imgs)) 
 
     pbar.close()
-    print("✓ Finished – outputs in", args.out_dir)
+    print(f"\n✓ Finished generating depth & full features – outputs in {args.out_dir}")
 
 
 if __name__ == "__main__":

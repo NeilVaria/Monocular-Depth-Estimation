@@ -1,28 +1,44 @@
 #!/usr/bin/env python
+"""
+generate_teacher_depth_anything.py
+Create DepthAnythingV2 pseudo-depth tensors and REDUCED feature maps 
+using channel reduction inside the DepthAnythingV2 class.
+"""
 import os
 import sys
 import argparse
-import time
+# import time # Removed
 import logging
-from statistics import mean
+# from statistics import mean # Removed
 
 import torch
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
 from PIL import Image
-from torchvision import transforms
 
 # Add the root directory of the project to the Python path
-sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
+# Adjust this path if your directory structure is different
+script_dir = os.path.dirname(__file__) if "__file__" in locals() else "." 
+project_root = os.path.join(script_dir, '..')
+if os.path.abspath(project_root) not in sys.path:
+     if os.path.isdir(project_root):
+         sys.path.append(os.path.abspath(project_root))
+         print(f"Added {os.path.abspath(project_root)} to sys.path")
+     else:
+         print(f"Warning: Project root '{project_root}' not found relative to script '{script_dir}'. Imports might fail.")
 
-# Import your dataset loader
-from datasets.kitti import KittiEigenDataset
-# Import your DepthAnythingV2 teacher model
-from models.depth_anything import DepthAnythingV2
+# Import your dataset loader and model class
+try:
+    from datasets.kitti import KittiEigenDataset
+    from models.depth_anything import DepthAnythingV2 # Import the updated class
+except ImportError as e:
+     print(f"Error importing modules. Make sure paths are correct and dependencies are installed: {e}")
+     sys.exit(1)
 
-# ---------------------- Logging Setup ----------------------
-LOG_FILE = "generate_teacher_depth_anything.log"
+
+# ---------------------- Logging Setup (Keep or simplify) ----------------------
+LOG_FILE = "generate_teacher_depth_anything_reducedfeat_cls.log" # New log file name
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s",
@@ -32,122 +48,134 @@ logging.basicConfig(
     ],
 )
 logger = logging.getLogger(__name__)
-
+# ---------------------------------------------------------------------
 
 def identity(img):
-    # no-op transform: return raw PIL image
     return img
-
 
 def collate_pil(batch):
     return {
         "image":    [d["image"]    for d in batch],
-        "filename": [d["filename"] for d in batch],
+        "filename": [d["filename"] for d in batch], 
     }
 
+def make_depth_path(base_out_dir, rel_fname):
+    base = os.path.splitext(rel_fname)[0]
+    return os.path.join(base_out_dir, "depth", base + ".pt")
 
-def make_depth_path(fname):
-    return os.path.join("depth", fname).rsplit('.', 1)[0] + '.pt'
-
-
-def make_feat_path(fname):
-    return os.path.join("features", fname).rsplit('.', 1)[0] + '.pt'
-
+def make_feat_path(base_out_dir, rel_fname):
+    base = os.path.splitext(rel_fname)[0]
+    return os.path.join(base_out_dir, "features", base + ".pt")
 
 @torch.inference_mode()
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate teacher pseudo-depth maps and reconstructed feature maps using DepthAnythingV2 on KITTI Eigen train images."
+        description="Generate teacher depth & reduced features using DepthAnythingV2 class."
     )
     parser.add_argument("--data_path",   required=True,
                         help="Path to the base KITTI dataset directory.")
     parser.add_argument("--output_dir",  required=True,
-                        help="Directory where outputs will be saved.")
-    parser.add_argument("--batch_size",  type=int, default=2)
+                        help="Directory where depth/ and features/ subdirs will be created.")
+    parser.add_argument("--model_name",  default="depth-anything/Depth-Anything-V2-Metric-Outdoor-Base-hf",
+                        help="HuggingFace model identifier for DepthAnythingV2.")                
+    parser.add_argument("--batch_size",  type=int, default=4) 
     parser.add_argument("--split",       default="eigen_zhou",
                         choices=["eigen_zhou", "eigen_full"])
     parser.add_argument("--num_workers", type=int, default=8)
+    parser.add_argument("--target_channels", type=int, default=8, # Keep target channels arg
+                        help="Target number of channels for features (0 or None to disable reduction).") 
     args = parser.parse_args()
 
-    # prepare output dirs
-    depth_output_dir    = os.path.join(args.output_dir, "depth")
-    features_output_dir = os.path.join(args.output_dir, "features")
-    os.makedirs(depth_output_dir, exist_ok=True)
-    os.makedirs(features_output_dir, exist_ok=True)
+    # Handle target_channels=0 meaning no reduction
+    target_channels_arg = args.target_channels if args.target_channels > 0 else None
 
     # --- Dataset & Loader ---
     dataset = KittiEigenDataset(
         data_path=args.data_path,
         split=args.split,
-        transform=identity,
-        depth_dir=None,
-        feature_dir=None,
+        transform=identity, 
+        depth_dir=None,    
+        feature_dir=None,   
     )
     loader = DataLoader(
         dataset,
         batch_size=args.batch_size,
         shuffle=False,
         num_workers=args.num_workers,
-        pin_memory=True,
+        pin_memory=True, 
         collate_fn=collate_pil,
-        prefetch_factor=2,
+        prefetch_factor=2 if args.num_workers > 0 else None,
     )
 
     # --- Model ---
-    logger.info("Loading DepthAnythingV2 teacher model...")
-    teacher = DepthAnythingV2(debug=False)
+    logger.info(f"Loading DepthAnythingV2 teacher model: {args.model_name}")
+    # Class __init__ handles setup (device, half, compile, etc.)
+    teacher = DepthAnythingV2(model_name=args.model_name, debug=False) 
+    logger.info(f"Teacher model loaded on {teacher.device}")
 
-    total = len(dataset)
-    logger.info(f"Processing {total} images from split '{args.split}'")
-    pbar = tqdm(total=total, desc="Processing images", unit="img")
+    # --- Output Setup ---
+    features_output_dir = os.path.join(args.output_dir, "features")
+    logger.info(f"Outputting depth to: {os.path.join(args.output_dir, 'depth')}")
+    if target_channels_arg:
+        logger.info(f"Outputting REDUCED ({target_channels_arg}-ch) features to: {features_output_dir}")
+    else:
+         logger.info(f"Outputting FULL features to: {features_output_dir}")
+         
+    pbar = tqdm(total=len(dataset), desc=f"Generating {args.split}", unit="img")
 
-    batch_times = []
-    for batch_idx, batch in enumerate(loader, 1):
-        t0 = time.time()
-        images = batch["image"]    # list of PIL images
-        t1 = time.time()
+    # --- Main Loop (No Timing) ---
+    for batch in loader:
+        images = batch["image"]    
+        filenames = batch["filename"] 
 
-        # ---- forward + feature extraction ----
-        res = teacher.predict_depth_batch(images, return_features=True)
-        t2 = time.time()
-
-        depth_batch  = res["depth"].detach().cpu()           # (B, H, W)
-        feature_maps = res["features"]                      # list of (B, C, Hf, Wf)
-        t3 = time.time()
-
-        # ---- mean over channels for each feature map ----
-        mean_feats = [f.mean(1).cpu() for f in feature_maps]
-        t4 = time.time()
+        # ---- Call teacher method ----
+        # Pass target_channels argument here
+        res = teacher.predict_depth_batch(
+            images, 
+            return_features=True, 
+            target_channels=target_channels_arg # Pass None or integer
+        )
+        
+        depth_batch_cpu_half  = res.get("depth") # Should be on CPU, half precision
+        # Features should also be on CPU, half precision, and potentially reduced channels
+        reduced_features_cpu_half = res.get("features") 
 
         # ---- save to disk ----
-        for b, fname in enumerate(batch["filename"]):
-            # depth
-            dpath = os.path.join(depth_output_dir, make_depth_path(fname))
-            os.makedirs(os.path.dirname(dpath), exist_ok=True)
-            torch.save(depth_batch[b], dpath)
+        if depth_batch_cpu_half is None:
+             logger.warning(f"Skipping batch starting with {filenames[0]} - No depth returned.")
+             pbar.update(len(images))
+             continue # Skip if essential output missing
 
-            # features
-            fdict = {f"layer_{i}": mean_feats[i][b] for i in range(len(mean_feats))}
-            fpath = os.path.join(features_output_dir, make_feat_path(fname))
-            os.makedirs(os.path.dirname(fpath), exist_ok=True)
-            torch.save(fdict, fpath)
-        t5 = time.time()
+        batch_size_processed = depth_batch_cpu_half.shape[0]
 
-        # record timings
-        total_time = t5 - t0
-        batch_times.append(total_time)
-        avg50 = mean(batch_times[-50:])
-        logger.info(
-            f"[Batch {batch_idx}/{(total + args.batch_size -1)//args.batch_size}] "
-            f"load {t1-t0:.3f}s  forward {t2-t1:.3f}s  "
-            f"post {t3-t2:.3f}s  mean {t4-t3:.3f}s  save {t5-t4:.3f}s  "
-            f"total {total_time:.3f}s  avg50 {avg50:.3f}s"
-        )
+        for b in range(batch_size_processed):
+             # Check bounds just in case batch processing had issues
+             if b >= len(filenames): break 
+             rel_fname = filenames[b]
+             
+             # --- Depth ---
+             dpath = make_depth_path(args.output_dir, rel_fname)
+             os.makedirs(os.path.dirname(dpath), exist_ok=True)
+             torch.save(depth_batch_cpu_half[b], dpath) # Already CPU, half
 
+             # --- Reduced/Full Features ---
+             if reduced_features_cpu_half: # Only save if features exist
+                 feat_dict = {}
+                 for i in range(len(reduced_features_cpu_half)):
+                     # reduced_features_cpu_half[i] is shape (B, k, Hf, Wf), float16, CPU
+                     if b < reduced_features_cpu_half[i].shape[0]: 
+                         feat_map_for_img_b = reduced_features_cpu_half[i][b] # Shape (k, Hf, Wf)
+                         feat_dict[f"layer_{i}"] = feat_map_for_img_b # Already half, CPU
+                     
+                 if feat_dict: 
+                     fpath = make_feat_path(args.output_dir, rel_fname)
+                     os.makedirs(os.path.dirname(fpath), exist_ok=True)
+                     torch.save(feat_dict, fpath) 
+                         
         pbar.update(len(images))
 
     pbar.close()
-    logger.info(f"Done – outputs in {args.output_dir}")
+    logger.info(f"✓ Done – outputs in {args.output_dir}")
 
 
 if __name__ == "__main__":

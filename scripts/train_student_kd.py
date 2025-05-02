@@ -16,7 +16,6 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, random_split
 from torchvision import transforms
-from torch.cuda.amp import autocast, GradScaler
 from tqdm.auto import tqdm
 import csv
 

@@ -3,7 +3,7 @@
 *.log
 /trained_models
 /ckpts_student.bk2
-
+/ckpts_student
 /ckpts_student.bk
 
 # ignore all python cache files
@@ -27,3 +27,9 @@ __pycache__/
 /kd_tune_small_best_params.json
 /kd_tune_small_history.html
 /kd_tune_small_importances.html
+/predictions_jpg
+/predictions_jpg.bak
+/predictions_meta_zhou100_jpg
+/predictions_meta_zhou100_jpg.bak
+/predictions_unet_meta_zhou_subset_jpg
+/hyperparam_tuning

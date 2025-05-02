@@ -1,108 +1,118 @@
+# datasets/kitti_h5.py
+
 import os
 import torch
 from torch.utils.data import Dataset
 from PIL import Image
 from torchvision import transforms
+import h5py
 
 class KittiEigenDataset(Dataset):
+    """
+    KITTI Dataset supporting lazy opening of HDF5 depth and feature files.
+    Args:
+        data_path (str): Path to the KITTI raw images.
+        split (str): Monodepth2 split name.
+        transform (callable, optional): Transform for images.
+        depth_dir (str, optional): Fallback directory for .pt depths.
+        feature_dir (str, optional): Fallback directory for .pt features.
+        depth_h5 (str, optional): Path to HDF5 with depth dataset.
+        feature_h5 (str, optional): Path to HDF5 with features group.
+    """
     def __init__(self,
                  data_path: str,
                  split: str = 'eigen_zhou',
                  transform=None,
                  depth_dir: str = None,
-                 feature_dir: str = None):
-        """
-        KITTI Dataset for depth estimation using Monodepth2 splits.
-
-        Args:
-            data_path (str): Path to the KITTI raw images.
-            split (str): 'eigen_zhou', 'eigen_full', etc.
-            transform (callable, optional): Transform to be applied on each image.
-            depth_dir (str, optional): Root dir containing teacher depth tensors under depth/... (.pt files)
-            feature_dir (str, optional): Root dir containing teacher feature tensors under features/... (.pt files)
-        """
+                 feature_dir: str = None,
+                 depth_h5: str = None,
+                 feature_h5: str = None):
         self.data_path   = data_path
         self.split       = split
         self.transform   = transform or transforms.Compose([
             transforms.ToTensor(),
-            transforms.Normalize(mean=[0.485, 0.456, 0.406],
-                                 std=[0.229, 0.224, 0.225])
+            transforms.Normalize(mean=[0.485,0.456,0.406], std=[0.229,0.224,0.225])
         ])
         self.depth_dir   = depth_dir
         self.feature_dir = feature_dir
+        # store HDF5 paths, lazy open handles
+        self.depth_h5_path   = depth_h5
+        self.feature_h5_path = feature_h5
+        self.h5_depth    = None
+        self.h5_feats    = None
 
-        # locate the Monodepth2 splits folder (assumed sibling of data_path)
-        monodepth_dir = os.path.dirname(os.path.dirname(__file__))
-        splits_dir    = os.path.join(monodepth_dir, "monodepth", "splits")
-        split_file    = os.path.join(splits_dir, split, "train_files.txt")
+        # load split filenames
+        splits_root   = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'monodepth', 'splits')
+        split_file    = os.path.join(splits_root, split, 'train_files.txt')
         if not os.path.isfile(split_file):
-            raise FileNotFoundError(f"Split file not found at {split_file}")
+            raise FileNotFoundError(f"Split file not found: {split_file}")
         with open(split_file, 'r') as f:
             self.filenames = [l.strip() for l in f]
+
+    
 
     def __len__(self):
         return len(self.filenames)
 
     def __getitem__(self, idx):
-        # parse monodepth line: folder frame_id side
+        # lazy-open HDF5 if needed
+        if self.depth_h5_path and self.h5_depth is None:
+            self._init_h5_depth()
+        if self.feature_h5_path and self.h5_feats is None:
+            self._init_h5_feats()
+
+        # parse sample identifiers
         folder, frame_str, side = self.filenames[idx].split()
-        frame_id = int(frame_str)
-        cam      = 'image_02' if side == 'l' else 'image_03'
+        frame_id    = int(frame_str)
+        cam         = 'image_02' if side=='l' else 'image_03'
+        rel_img_path= os.path.join(folder, f"{cam}/data/{frame_id:010d}.jpg")
+        img_path    = os.path.join(self.data_path, rel_img_path)
 
-        # build relative path: e.g. "2011_09_26/.../data/0000000005.jpg"
-        rel_img_path = os.path.join(folder, f"{cam}/data", f"{frame_id:010d}.jpg")
-        img_path     = os.path.join(self.data_path, rel_img_path)
+        # load & transform image
+        img  = Image.open(img_path).convert('RGB')
+        img_t= self.transform(img)
 
-        # load image
-        try:
-            img = Image.open(img_path).convert('RGB')
-        except FileNotFoundError:
-            # try .png fallback
-            alt = img_path.replace('.jpg', '.png')
-            if os.path.exists(alt):
-                img = Image.open(alt).convert('RGB')
-            else:
-                raise
-
-        # apply image transform
-        img_t = self.transform(img)
-
-        # helper: derive base path (no extension) so we can swap in .pt
-        rel_base = os.path.splitext(rel_img_path)[0]
-
-        # --- Load teacher depth (torch tensor) ---
-        if self.depth_dir:
-            depth_path_pt = os.path.join(self.depth_dir, 'depth', rel_base + '.pt')
-            if os.path.exists(depth_path_pt):
-                depth = torch.load(depth_path_pt)           # assume shape [1, H, W] or [H, W]
-
-                # Normalize depth to [0, 1] range according to KITTI Eigen–Zhou
-                depth = torch.clamp(depth, min=0.0, max=80.0)
-                depth = depth/80.0                         # scale to [0,1]]
-
-                if depth.ndim == 2:                         # make sure it's [1, H, W]
-                    depth = depth.unsqueeze(0)
-            else:
-                # fallback zero‐tensor same size as Eigen–Zhou (364×1242)
-                depth = torch.zeros((1, 364, 1242), dtype=torch.float32)
+        # load depth
+        if self.h5_depth is not None:
+            d_arr = self.h5_depth[idx]  # numpy (H,W)
+            depth = torch.from_numpy(d_arr).float().unsqueeze(0)
         else:
-            depth = torch.zeros((1, 364, 1242), dtype=torch.float32)
+            depth = self._load_depth_pt(rel_img_path)
 
-        # --- Load teacher features (torch tensor dict) ---
-        features_dict = None
-        if self.feature_dir:
-            feat_path_pt = os.path.join(self.feature_dir, 'features', rel_base + '.pt')
-            if os.path.exists(feat_path_pt):
-                features_dict = torch.load(feat_path_pt)
-                # expect a dict of Tensors
-            # else: leave features_dict as None
+        # load features dict
+        feats = None
+        if self.h5_feats is not None:
+            feats = {}
+            for layer in self.h5_feats:
+                arr = self.h5_feats[layer][idx]
+                feats[layer] = torch.from_numpy(arr).float()
+        elif self.feature_dir:
+            feats = self._load_feat_pt(rel_img_path)
 
-        sample = {
-            'image': img_t,
-            'depth': depth,
-            'filename': rel_img_path
-        }
-        if features_dict is not None:
-            sample['features'] = features_dict
-
+        sample = {'image': img_t, 'depth': depth, 'filename': rel_img_path}
+        if feats is not None:
+            sample['features'] = feats
         return sample
+
+    def _init_h5_depth(self):
+        h5 = h5py.File(self.depth_h5_path, 'r')
+        self.h5_depth = h5['depth']
+
+    def _init_h5_feats(self):
+        h5 = h5py.File(self.feature_h5_path, 'r')
+        # assume group 'features' at root
+        self.h5_feats = h5['features']
+
+    def _load_depth_pt(self, rel_img_path):
+        pt_path = os.path.join(self.depth_dir, 'depth', rel_img_path)[:-4] + '.pt'
+        if os.path.exists(pt_path):
+            d = torch.load(pt_path).float()
+            return d.unsqueeze(0) if d.ndim==2 else d
+        else:
+            return torch.zeros((1,364,1242), dtype=torch.float32)
+
+    def _load_feat_pt(self, rel_img_path):
+        pt_path = os.path.join(self.feature_dir, 'features', rel_img_path)[:-4] + '.pt'
+        if os.path.exists(pt_path):
+            return torch.load(pt_path)
+        return None

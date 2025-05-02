@@ -48,7 +48,7 @@ class EarlyStopping:
         return self.should_stop
 
 
-def run_epoch(model, loader, device, scaler=None, optim=None,
+def run_epoch(model, loader, device, scaler=None, optim=None, sched=None,
               alpha=0.1, phase="train"):
     is_train = optim is not None
     model.train(is_train)
@@ -94,6 +94,9 @@ def run_epoch(model, loader, device, scaler=None, optim=None,
             scaler.step(optim)
             scaler.update()
             optim.zero_grad(set_to_none=True)
+            if sched is not None:
+                sched.step()
+
 
         running += loss_depth.item() * img.size(0)
         total   += img.size(0)
@@ -116,6 +119,7 @@ def main():
     parser.add_argument('--epochs',     type=int,   default=30)
     parser.add_argument('--batch_size', type=int,   default=6)
     parser.add_argument('--lr',         type=float, default=1e-4)
+    parser.add_argument('--wd',         type=float, default=1e-4)
     parser.add_argument('--alpha',      type=float, default=0.1,
                         help="weight for feature KD")
     parser.add_argument('--patience',   type=int,   default=5)
@@ -167,9 +171,14 @@ def main():
 
     model  = StudentResNet50FeatKD().to(device)
     model  = torch.compile(model, backend="inductor")
-    optim  = torch.optim.AdamW(model.parameters(), lr=args.lr)
-    sched  = torch.optim.lr_scheduler.ReduceLROnPlateau(
-        optim, factor=0.5, patience=2, verbose=True, min_lr=1e-6
+    optim  = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
+    steps_per_epoch = len(train_loader)
+    sched = torch.optim.lr_scheduler.OneCycleLR(
+        optim,
+        max_lr=args.lr,
+        total_steps=args.epochs * steps_per_epoch,
+        pct_start=0.1,
+        anneal_strategy='cos'
     )
     scaler = torch.GradScaler("cuda")
     stopper= EarlyStopping(patience=args.patience)
@@ -183,11 +192,10 @@ def main():
     for epoch in range(1, args.epochs+1):
         t0     = time.time()
         tr_l1  = run_epoch(model, train_loader, device,
-                           scaler, optim, args.alpha, phase="train")
+                           scaler, optim, sched, args.alpha, phase="train")
         val_l1 = run_epoch(model, val_loader,   device,
-                           None,   None,   args.alpha, phase="valid")
+                           None,   None, None,   args.alpha, phase="valid")
         t_s    = time.time() - t0
-        sched.step(val_l1)
 
         print(f"[{epoch:02d}/{args.epochs}] train L1 {tr_l1:.4f} "
               f"val L1 {val_l1:.4f} ({t_s:.1f}s)")

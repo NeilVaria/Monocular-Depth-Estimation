@@ -5,13 +5,13 @@ from PIL import Image
 import numpy as np
 import os
 import logging
-import time
+# import time # Removed time
 import matplotlib.pyplot as plt
 import traceback
-from typing import List
+from typing import List, Optional, Dict, Any # Added Optional, Dict, Any
 import math
 
-# Configure logging
+# Configure logging (keep or remove as needed)
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
@@ -22,229 +22,209 @@ logging.basicConfig(
 logger = logging.getLogger("DepthAnythingV2")
 
 class DepthAnythingV2:
-    def __init__(self, model_name="depth-anything/Depth-Anything-V2-Base-hf", debug=False):
+    def __init__(self, model_name="depth-anything/Depth-Anything-V2-Metric-Outdoor-Base-hf", debug=False):
         """
         Initialize the DepthAnythingV2 model.
-        
-        Args:
-            model_name (str): Model identifier from HuggingFace Hub.
-            debug (bool): If True, enable extra debug output.
         """
         self.processor = AutoImageProcessor.from_pretrained(model_name, use_fast=True)
         self.model = AutoModelForDepthEstimation.from_pretrained(model_name)
         self.debug = debug
         logger.info(f"Model loaded: {model_name}")
         
-        # Check for GPU availability
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-        self.model.half().eval()
+        # Use float16 and put in eval mode
+        self.model.half().eval() 
 
+        # Optional: Compile model
         try:
             self.model = torch.compile(
                 self.model, backend="inductor", mode="reduce-overhead"
             )
-        except Exception:
-            pass
+            logger.info("Model compiled successfully.")
+        except Exception as e:
+            logger.info(f"Model compilation failed or not supported: {e}")
+            pass # Compilation is optional
+
+        # Move model to device AFTER potential compilation
+        self.model.to(self.device)
 
         if self.device.type == "cuda":
+            # Optional: Enable CUDA backend optimizations
             torch.backends.cudnn.benchmark        = True
             torch.backends.cuda.matmul.allow_tf32 = True
             self.amp_enabled = True
-            self.model.to(self.device)
-
-            print("✓  CUDA fp16 enabled")
+            print("✓ CUDA fp16 enabled and backend optimizations set")
         else:
-            print("✓  CPU fallback – will be slow!")
-            self.model.to(self.device)
+            self.amp_enabled = False
+            print("✓ CPU fallback – will be slow!")
+
     
     def extract_feature_maps(self, pixel_values: torch.Tensor) -> List[torch.Tensor]:
         """
         Extracts spatial feature maps from the transformer's hidden states.
         
         Args:
-            pixel_values (torch.FloatTensor): Input batch of images (B, C, H, W).
+            pixel_values (torch.FloatTensor): Input batch of images (B, C, H, W) on the correct device.
         
         Returns:
-            List[torch.Tensor]: A list of spatial feature maps, one for each hidden state, each of shape 
-                (B, D, H_grid, W_grid), where H_grid and W_grid are computed from the image size and patch size.
+            List[torch.Tensor]: A list of spatial feature maps (on model's device), one for each 
+                                hidden state, each of shape (B, D, H_grid, W_grid).
+                                Returns empty list if hidden states are not available.
         """
         # Run the forward pass with output_hidden_states enabled.
-        outputs = self.model(pixel_values, output_hidden_states=True, return_dict=True)
-        # Get the list of hidden states; each is assumed to have shape (B, L, D)
-        hidden_states = outputs.hidden_states
+        # Use autocast for mixed precision if enabled
+        with torch.amp.autocast(self.device.type, enabled=self.amp_enabled):
+            # Only get hidden states, not full output, maybe more efficient if model supports it?
+            # Check if model forward signature allows direct hidden_states output request.
+            # For now, assume standard forward call needed.
+            outputs = self.model(pixel_values, output_hidden_states=True, return_dict=True) 
         
-        # Compute the patch grid dimensions from the input size and patch size.
-        # Assume pixel_values shape is (B, C, H, W) and the model configuration has a patch_size attribute.
+        hidden_states = getattr(outputs, 'hidden_states', None)
+        if not hidden_states:
+            logger.warning("Hidden states not found in model output.")
+            return []
+
+        # Get patch size from model config (should be reliable here)
+        try:
+             # Assuming backbone is accessible via model.model for DepthEstimation models
+             # Or directly from config if stored there (depends on HF model structure)
+             if hasattr(self.model, 'config') and hasattr(self.model.config, 'patch_size'):
+                  patch_size = self.model.config.patch_size
+             elif hasattr(self.model, 'model') and hasattr(self.model.model, 'config') and hasattr(self.model.model.config, 'patch_size'):
+                  patch_size = self.model.model.config.patch_size # Common for ViT based backbones
+             else:
+                  # Try ViT-Base default if not found
+                  logger.warning("Could not find patch_size in config, assuming 14 (common ViT-B).")
+                  patch_size = 14 
+        except AttributeError:
+             logger.warning("Error accessing patch_size, assuming 14.")
+             patch_size = 14
+
         B, C, H, W = pixel_values.shape
-        patch_size = self.model.config.patch_size  # e.g., 16
-        # Compute grid dimensions (make sure H and W are divisible by patch_size!)
         patch_height = H // patch_size
         patch_width = W // patch_size
+        expected_num_patches = patch_height * patch_width
         
         spatial_feature_maps = []
-        for hs in hidden_states:
-            # Assume hs has shape (B, L, D). The first token may be a special token (e.g., CLS) that we discard.
-            hs = hs[:, 1:, :]  # Now shape: (B, L-1, D)
-            B, L, D = hs.shape
-            expected_tokens = patch_height * patch_width
-            if expected_tokens != L:
-                raise ValueError(
-                    f"Expected sequence length ({expected_tokens}) does not match actual length ({L}). "
-                    "Check input resolution or patch size."
-                )
-            # Reshape to (B, patch_height, patch_width, D)
-            feature_map = hs.reshape(B, patch_height, patch_width, D)
-            # Permute to (B, D, patch_height, patch_width)
-            feature_map = feature_map.permute(0, 3, 1, 2).contiguous()
-            spatial_feature_maps.append(feature_map)
-        return spatial_feature_maps
-    
+        for i, hs in enumerate(hidden_states):
+            # Basic check for ViT-like hidden state
+            if not isinstance(hs, torch.Tensor) or hs.ndim != 3:
+                # logger.debug(f"Skipping hidden_state {i}: Not a 3D tensor.")
+                continue
+                
+            _B, L, D = hs.shape
+            num_patches = L - 1 # Assume CLS token
 
-    def predict_depth_batch(self, images, return_features=True):
+            # Check if number of patches matches calculation from input shape
+            if num_patches != expected_num_patches:
+                # logger.debug(f"Skipping hidden_state {i}: num_patches {num_patches} != expected {expected_num_patches}")
+                continue # Skip layers that don't match expected grid size
+
+            try:
+                # Assume hs has shape (B, L, D). Drop CLS token.
+                hs_no_cls = hs[:, 1:, :]  # Now shape: (B, num_patches, D)
+                
+                # Reshape to (B, patch_height, patch_width, D)
+                feature_map_reshaped = hs_no_cls.reshape(B, patch_height, patch_width, D)
+                
+                # Permute to (B, D, patch_height, patch_width)
+                feature_map = feature_map_reshaped.permute(0, 3, 1, 2).contiguous()
+                spatial_feature_maps.append(feature_map)
+            except Exception as e:
+                 logger.warning(f"Error reshaping hidden state {i} (Shape: {hs.shape}, Expected Grid: {patch_height}x{patch_width}): {e}")
+
+        return spatial_feature_maps # List of (B, D, Hf, Wf) on device
+
+
+    @torch.inference_mode() 
+    def predict_depth_batch(self, 
+                            images: List[Image.Image], 
+                            return_features: bool = False, 
+                            target_channels: Optional[int] = None # <-- New argument
+                            ) -> Dict[str, Any]:
         """
-        Process a list of image paths as a batch and return depth maps and, optionally, reconstructed feature maps.
+        Process a list of PIL images, predict depth, and optionally extract/reduce features.
         
         Args:
-            image_paths (list): List of image file paths.
-            return_features (bool): Whether to return intermediate features.
-        
+            images (List[Image.Image]): List of PIL images.
+            return_features (bool): Whether to extract intermediate features.
+            target_channels (Optional[int]): If specified and return_features is True, 
+                                              reduce feature channels via chunk averaging.
+
         Returns:
-            dict: {
-                "depth": Tensor of shape (B, H, W) on GPU,
-                "features": List of tensors, each of shape (B, D, H_grid, W_grid) on GPU (if requested)
+            Dict[str, Any]: {
+                "depth": Processed depth tensor (B, H_orig, W_orig) on CPU, float16.
+                "features": List of processed feature tensors on CPU, float16.
+                            Shape depends on target_channels:
+                            - If None: List[(B, D, Hf, Wf)]
+                            - If k: List[(B, k, Hf, Wf)] (chunk averaged)
+                            - Empty list if return_features is False or fails.
             }
         """
-        # Define a fixed size (width, height) that is divisible by the patch size.
         fixed_size = (1242, 364)  # e.g., ensure both dimensions are divisible by patch_size (if patch_size=14, for instance)
         
         # # Load and resize all images.
-        images = [img.resize(fixed_size, Image.BILINEAR) if img.size != fixed_size else img for img in images]        # Process images as a batch.
-        inputs = self.processor(images=images, return_tensors="pt").to(self.device, non_blocking=True)
-        
-        with torch.no_grad():
-            with torch.amp.autocast("cuda"):
-                outputs = self.model(**inputs, output_hidden_states=return_features)
-                predicted_depth = outputs.predicted_depth  # Shape: (B, H', W')
-                
-        # Interpolate predicted depth to the fixed resolution.
-        target_size = fixed_size[::-1]  # (height, width)
-        depth_prediction = torch.nn.functional.interpolate(
-            predicted_depth.unsqueeze(1),
-            size=target_size,
-            mode="bicubic",
-            align_corners=False,
-        ).squeeze(1)  # Shape: (B, H, W)
-        
+        images = [img.resize(fixed_size, Image.BILINEAR) if img.size != fixed_size else img for img in images]   
+        # Use processor's default resizing etc.
+        inputs = self.processor(images=images, return_tensors="pt").to(self.device)
+        pixel_values = inputs['pixel_values'] # Shape (B, C, H_proc, W_proc)
+
+        # --- Get Depth Prediction ---
+        # Use autocast for mixed precision if enabled
+        with torch.amp.autocast(self.device.type, enabled=self.amp_enabled):
+            outputs = self.model(pixel_values, output_hidden_states=False, return_dict=True) # Don't need hidden states here
+
+        # Post-process depth
+        # Note: DepthAnything processor expects raw outputs object
+        original_sizes = [img.size[::-1] for img in images] # [(h, w), ...]
+        post_processed_output = self.processor.post_process_depth_estimation(
+            outputs, # Pass the outputs object
+            target_sizes=original_sizes,
+        )
+        # Stack results and move to CPU as float16
+        depth_prediction_cpu = torch.stack(
+            [d["predicted_depth"] for d in post_processed_output],
+            dim=0,
+        ).cpu().half()
+
+        # --- Get Features (if requested) ---
+        processed_features_cpu = []
         if return_features:
-            # Extract and reassemble feature maps from the hidden states.
-            spatial_features = self.extract_feature_maps(inputs["pixel_values"])
-        else:
-            spatial_features = []
-        
-        return {"depth": depth_prediction, "features": spatial_features}
+            # Extract full features (B, D, Hf, Wf) on device
+            full_features = self.extract_feature_maps(pixel_values) 
 
-    
-    def predict_depth(self, image_path, return_features=True, debug_output=False):
-        """
-        Predict depth map (and optionally intermediate features) for an input image.
-        
-        Args:
-            image_path (str): Path to the input image.
-            return_features (bool): Whether to return intermediate features.
-            debug_output (bool): Whether to produce debug outputs.
-            
-        Returns:
-            dict: Contains 'depth' as a tensor (on GPU) and, if requested, 'features' as a list of reconstructed feature maps.
-        """
-        logger.info(f"Processing image: {image_path}")
-        try:
-            if not os.path.exists(image_path):
-                raise FileNotFoundError(f"Image not found: {image_path}")
-            
-            start_time = time.time()
-            image = Image.open(image_path).convert("RGB")
-            logger.debug(f"Image loaded in {time.time() - start_time:.3f}s")
-            
-            start_time = time.time()
-            # Process image and keep inputs on GPU; note: here we resize using the processor's default behavior.
-            inputs = self.processor(images=image, return_tensors="pt").to(self.device, non_blocking=True)
-            logger.debug(f"Image processed in {time.time() - start_time:.3f}s")
-            
-            start_time = time.time()
-            with torch.no_grad():
-                outputs = self.model(**inputs, output_hidden_states=return_features)
-                predicted_depth = outputs.predicted_depth
-                raw_features = outputs.hidden_states if (return_features and hasattr(outputs, 'hidden_states')) else []
-            logger.debug(f"Prediction completed in {time.time() - start_time:.3f}s")
-            
-            start_time = time.time()
-            # Interpolate depth to the image's original size; here we assume the image has the same size as fixed_size.
-            prediction = torch.nn.functional.interpolate(
-                predicted_depth.unsqueeze(1),
-                size=image.size[::-1],
-                mode="bicubic",
-                align_corners=False,
-            )
-            logger.debug(f"Interpolation completed in {time.time() - start_time:.3f}s")
-            
-            # Reassemble features using the fixed size; if using the original image size is desired, you may adjust accordingly.
-            if return_features and raw_features:
-                features = self.reassemble_hidden_states(raw_features, image.size[::-1])
-            else:
-                features = []
-            
-            result = {"depth": prediction.squeeze()}  # Remains on GPU.
-            if return_features:
-                result["features"] = features
-            
-            if debug_output:
-                depth_stats = {
-                    "min": prediction.min().item(),
-                    "max": prediction.max().item(),
-                    "mean": prediction.mean().item(),
-                    "std": prediction.std().item()
-                }
-                logger.debug(f"Depth stats: {depth_stats}")
-            
-            return result
-            
-        except Exception as e:
-            logger.error(f"Error predicting depth for {image_path}: {str(e)}")
-            logger.debug(traceback.format_exc())
-            raise
-    
-    def visualize_depth(self, depth_map, save_path=None, show=True):
-        """
-        Visualize the depth map.
-        
-        Args:
-            depth_map (torch.Tensor or np.ndarray): Depth map to visualize.
-            save_path (str, optional): Where to save the visualization.
-            show (bool): Whether to display the plot.
-        """
-        # If depth_map is a tensor, move it to CPU and convert to numpy.
-        if isinstance(depth_map, torch.Tensor):
-            depth_map = depth_map.cpu().numpy()
-            
-        plt.figure(figsize=(10, 10))
-        plt.imshow(depth_map, cmap='plasma')
-        plt.colorbar(label='Depth')
-        plt.title('Depth Map')
-        if save_path:
-            plt.savefig(save_path)
-        if show:
-            plt.show()
-        else:
-            plt.close()
+            # Reduce channels if requested
+            if target_channels is not None and full_features:
+                 logger.info(f"Reducing features to {target_channels} channels.")
+                 for i, fmap_layer in enumerate(full_features): # fmap_layer is (B, D, Hf, Wf) on device
+                      B, D, Hf, Wf = fmap_layer.shape
+                      fmap_processed = None
+                      
+                      if D > target_channels and D % target_channels == 0:
+                           num_chunks = target_channels
+                           chunk_size = D // target_channels
+                           try:
+                               fmap_processed = fmap_layer.view(
+                                   B, num_chunks, chunk_size, Hf, Wf
+                               ).mean(dim=2) # Average over the chunk_size dim -> (B, k, Hf, Wf)
+                           except Exception as e:
+                                logger.warning(f"Could not perform chunk averaging for layer {i} shape {fmap_layer.shape}: {e}. Using mean.")
+                                fmap_processed = fmap_layer.mean(dim=1, keepdim=True) # Fallback (B, 1, Hf, Wf)
+                                
+                      elif D == target_channels:
+                           fmap_processed = fmap_layer # No reduction needed
+                      else:
+                           logger.warning(f"Layer {i} D={D} not divisible by target={target_channels}. Using mean.")
+                           fmap_processed = fmap_layer.mean(dim=1, keepdim=True) # Fallback (B, 1, Hf, Wf)
+
+                      if fmap_processed is not None:
+                           processed_features_cpu.append(fmap_processed.cpu().half()) # Move to CPU/half
+
+            elif full_features: # No reduction requested, return full features
+                 logger.info("Returning full features.")
+                 processed_features_cpu = [fmap.cpu().half() for fmap in full_features]
+            # else: features list will remain empty if extraction failed
 
 
-# # Example usage:
-# if __name__ == "__main__":
-#     teacher = DepthAnythingV2(debug=True)
-#     result = teacher.predict_depth("your/image/path.jpg", return_features=True, debug_output=True)
-#     depth_tensor = result["depth"]  # This tensor remains on GPU.
-#     features = result.get("features", [])
-#     # For visualization, move depth to CPU
-#     teacher.visualize_depth(depth_tensor)
-#     logger.info(f"Number of feature layers extracted: {len(features)}")
+        return {"depth": depth_prediction_cpu, "features": processed_features_cpu}
