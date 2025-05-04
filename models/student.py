@@ -1,18 +1,16 @@
-import torch
 import torch.nn as nn
 import torchvision.models as models
 
 
 class StudentResNet50Depth(nn.Module):
     """
-    ResNet‑50 encoder (ImageNet weights) + 1×1 conv projection to one
+    ResNet-50 encoder (ImageNet weights) + 1x1 conv projection to one
     depth channel + bilinear upsampling to the input resolution.
     """
     def __init__(self):
         super().__init__()
 
         resnet = models.resnet50(weights=models.ResNet50_Weights.DEFAULT)
-
 
         self.encoder = nn.Sequential(
             resnet.conv1,
@@ -22,11 +20,10 @@ class StudentResNet50Depth(nn.Module):
             resnet.layer1,
             resnet.layer2,
             resnet.layer3,
-            resnet.layer4,            # (B,2048,H/32,W/32)
+            resnet.layer4,           
         )
         self.depth_head = nn.Conv2d(2048, 1, kernel_size=1)
 
-        # Kaiming init for the new head
         nn.init.kaiming_normal_(self.depth_head.weight, nonlinearity="relu")
         nn.init.constant_(self.depth_head.bias, 0.0)
 
@@ -37,8 +34,8 @@ class StudentResNet50Depth(nn.Module):
         Returns:
             depth (B,1,H,W) – same spatial size as input
         """
-        feat = self.encoder(x)                       # (B,2048,H/32,W/32)
-        lowres = self.depth_head(feat)               # (B,1,H/32,W/32)
+        feat = self.encoder(x)                      
+        lowres = self.depth_head(feat)               
         depth  = nn.functional.interpolate(
             lowres, size=x.shape[2:], mode="bilinear", align_corners=False
         )

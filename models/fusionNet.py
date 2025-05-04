@@ -4,27 +4,6 @@ import torch.nn.functional as F
 
 class FusionNet(nn.Module):
     """
-    Simple 3-channel fusion CNN:
-    - Input: (B,3,H,W) calibrated depth maps
-    - Output: (B,1,H,W) fused depth
-    """
-    def __init__(self, in_channels=3):
-        super().__init__()
-        self.conv1 = nn.Conv2d(in_channels, 64, kernel_size=3, padding=1)
-        self.conv2 = nn.Conv2d(64,          64, kernel_size=3, padding=1)
-        self.conv3 = nn.Conv2d(64,          32, kernel_size=3, padding=1)
-        self.conv4 = nn.Conv2d(32,           1, kernel_size=1)
-        self.relu  = nn.ReLU(inplace=True)
-
-    def forward(self, x):
-        x = self.relu(self.conv1(x))
-        x = self.relu(self.conv2(x))
-        x = self.relu(self.conv3(x))
-        return self.conv4(x)
-
-
-class MixtureOfExpertsFusionNet(nn.Module):
-    """
     Gated fusion network (mixture of experts):
     - Learns per-pixel weights over the N experts + small residual.
     - in_channels specifies the number of expert depth channels.

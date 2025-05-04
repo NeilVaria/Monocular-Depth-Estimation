@@ -77,7 +77,7 @@ class StudentResNet50FeatKD(nn.Module):
 
         # --- Decoder ---
         # Choose decoder channel dimensions (can be tuned)
-        dec4_ch = 1024 # Output channels from first decoder conv block
+        dec4_ch = 1024 
         dec3_ch = 512
         dec2_ch = 256
         dec1_ch = 128

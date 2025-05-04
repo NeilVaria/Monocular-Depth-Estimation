@@ -10,8 +10,9 @@ import torch
 from torch.utils.data import DataLoader
 import torch.nn.functional as F
 from datasets.kitti_ensemble_pt import KittiEnsembleDataset
-from models.fusionNet import MixtureOfExpertsFusionNet as FusionNet
+from models.fusionNet import FusionNet
 from tqdm import tqdm
+
 
 def infer_to_h5(args):
     # 1) Dataset & DataLoader

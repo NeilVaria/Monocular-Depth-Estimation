@@ -1,16 +1,17 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torchvision
 from torchvision.models import mobilenet_v3_large, MobileNet_V3_Large_Weights
 from models.student_wf import DecoderBlock  # your existing decoder
 
 class StudentMobileNetV3FeatKD(nn.Module):
     k_teacher_channels = 8
 
-    def __init__(self, pretrained: bool = True):
+    def __init__(self, pretrained: bool = False):
         super().__init__()
         # 1) Load a pretrained MobileNetV3 Large backbone, keep only .features
-        weights = MobileNet_V3_Large_Weights.IMAGENET1K_V2 if pretrained else None
+        weights = torchvision.models.MobileNet_V3_Large_Weights.DEFAULT if pretrained else None
         backbone: nn.Sequential = mobilenet_v3_large(weights=weights).features
 
         self.backbone = backbone

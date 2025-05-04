@@ -73,26 +73,28 @@ def compute_scales_shifts(dataset, batch_size, num_workers, ridge=1e-6, debug=Fa
             print(f"Teacher {i}: sum_m={sum_m[i].item():.4e}, sum_g={sum_g[i].item():.4e}")
             print(f"  sum_p={sum_p[i].item():.4e}, sum_p2={sum_p2[i].item():.4e}, sum_pg={sum_pg[i].item():.4e}")
 
+
     # build normal equations A [a;b] = B for each teacher
+    # where a = scale, b = shift
     A = torch.stack([
-        torch.stack([sum_p2, sum_p ], dim=1),
-        torch.stack([sum_p,  sum_m ], dim=1)
-    ], dim=2)  # (num_t,2,2)
-    # ridge regularization
+        torch.stack([sum_p2, sum_p ], dim=1), # sum_p2 = sum of squared teacher depths, sum_p = sum of teacher depths
+        torch.stack([sum_p,  sum_m ], dim=1)  # sum_m = sum of valid pixels in ground truth
+    ], dim=2) 
+
+    # ridge regularization calculation
     A[:, 0, 0] += ridge
     A[:, 1, 1] += ridge
 
-    B = torch.stack([sum_pg, sum_g], dim=1)  # (num_t,2)
+    B = torch.stack([sum_pg, sum_g], dim=1)  
 
-    # solve for each teacher
-    ab = torch.linalg.solve(A, B)            # (num_t,2)
+    # find a, b by solving A [a;b] = B with torch.linalg.solve
+    ab = torch.linalg.solve(A, B)           
     a = ab[:, 0]
     b = ab[:, 1]
 
-    # fallback for degenerate teachers
+    # fallback for null teachers
     for i in range(num_t):
         if sum_m[i] == 0 or torch.isnan(a[i]) or torch.isnan(b[i]):
-            print(f"Warning: degenerate teacher {i}, using a=1,b=0")
             a[i] = 1.0
             b[i] = 0.0
 

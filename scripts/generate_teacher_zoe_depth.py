@@ -30,7 +30,7 @@ if os.path.abspath(project_root) not in sys.path:
 # --- Import your dataset loader and NEW model class ---
 try:
     from datasets.kitti import KittiEigenDataset
-    from models.zoe_depth_teacher import ZoeDepthTeacher # Import the updated class
+    from models.zoe_depth import ZoeDepthTeacher # Import the updated class
 except ImportError as e:
      print(f"Error importing modules. Make sure paths are correct and dependencies are installed: {e}")
      sys.exit(1)

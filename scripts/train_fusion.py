@@ -15,7 +15,7 @@ from torch.optim.lr_scheduler import ReduceLROnPlateau
 from torch.optim import Adam
 from tqdm import tqdm
 from datasets.kitti_ensemble_pt import KittiEnsembleDataset
-from models.fusionNet import MixtureOfExpertsFusionNet as FusionNet
+from models.fusionNet import FusionNet
 from torch.nn.utils import clip_grad_norm_
 torch.backends.cuda.matmul.allow_tf32 = True
 torch.backends.cudnn.allow_tf32   = True
@@ -201,3 +201,4 @@ if __name__ == "__main__":
     parser.add_argument("--min_delta", type=float, default=1e-4)
     args = parser.parse_args()
     train(args)
+

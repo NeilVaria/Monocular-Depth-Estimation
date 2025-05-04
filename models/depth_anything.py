@@ -176,7 +176,6 @@ class DepthAnythingV2:
             outputs = self.model(pixel_values, output_hidden_states=False, return_dict=True) # Don't need hidden states here
 
         # Post-process depth
-        # Note: DepthAnything processor expects raw outputs object
         original_sizes = [img.size[::-1] for img in images] # [(h, w), ...]
         post_processed_output = self.processor.post_process_depth_estimation(
             outputs, # Pass the outputs object

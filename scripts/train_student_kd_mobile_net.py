@@ -15,7 +15,7 @@ from torchvision import transforms
 from tqdm.auto import tqdm
 
 from datasets.kitti import KittiEigenDataset
-from models.student_U_Net import UnetFeatKD
+from models.student_mobile_net_v3 import StudentMobileNetV3FeatKD
 # mapping from ResNet stage → teacher feature indices
 stage_to_idxs = {
     'layer1': [0, 1, 2],
@@ -195,26 +195,30 @@ def main():
     train_ds, val_ds = random_split(full_ds, [len(full_ds)-n_val, n_val],
                                     generator=torch.Generator().manual_seed(42))
 
-    train_loader = DataLoader(train_ds, batch_size=args.batch_size,
-                              shuffle=True, num_workers=args.num_workers,
+    train_loader = DataLoader(train_ds, 
+                              batch_size=args.batch_size, # Set by user
+                              shuffle=True, 
+                              num_workers=args.num_workers, # Set by user, typically 8
                               pin_memory=True,
                               persistent_workers=True,
-                              prefetch_factor=4,
+                              prefetch_factor=2,
                               drop_last=True)
     val_loader   = DataLoader(val_ds,   batch_size=4,
                               shuffle=False, num_workers=args.num_workers,
                               pin_memory=True,
                               persistent_workers=True,
-                              prefetch_factor=4)
+                              prefetch_factor=2)
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     if device.type == 'cuda': torch.backends.cudnn.benchmark = True
 
     # model: half+channels_last
-    model = UnetFeatKD(
-    encoder_name='resnext50_32x4d',    
-    teacher_channels=8
-    ).to(device, memory_format=torch.channels_last)
+    model = StudentMobileNetV3FeatKD(pretrained=True).to(device, memory_format=torch.channels_last)
+
+    # ckpt_path = os.path.join("ckpts_student", "student_resnet50_best_gram.pth")
+    # ckpt = torch.load(ckpt_path, map_location='cpu')
+    # stripped = {k.replace("_orig_mod.", ""): v for k,v in ckpt.items()}
+    # model.load_state_dict(stripped, strict=False)
 
     # model = model.half()
     try:
@@ -222,7 +226,9 @@ def main():
     except:
         pass
 
-    optim = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.wd)
+    optim = torch.optim.AdamW(model.parameters(), 
+                              lr=args.lr, 
+                              weight_decay=args.wd)
     steps_per_epoch = len(train_loader)
     sched = torch.optim.lr_scheduler.OneCycleLR(
         optim, max_lr=args.lr, total_steps=args.epochs*steps_per_epoch,
