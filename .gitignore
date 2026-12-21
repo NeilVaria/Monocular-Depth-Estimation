@@ -1,35 +1,51 @@
-/data
-/monodepth
-*.log
-/trained_models
-/ckpts_student.bk2
-/ckpts_student
-/ckpts_student.bk
-
-# ignore all python cache files
+# Python environments and tooling
 __pycache__/
 *.py[cod]
-*.pyo
 *.pyd
 *.pdb
-
 *.egg-info/
 *.egg
 *.whl
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# KITTI, the Monodepth2 checkout and local working files
+/data/
+/monodepth/
+/tmp/
+/backups/
 *.zip
 *.tar.gz
 *.tar.bz2
 *.tar.xz
 
-/losses
+# Training outputs and generated data
+/outputs/
+*.log
+*.ckpt
+*.pth
+*.pt
+!/experiments/reference/scales_shifts.pt
+!/experiments/reference/scales_shifts2.pt
+*.h5
+*.hdf5
+*.npz
+/train_log.csv
+/missing_entries.txt
+/network_diagram.png
+/*_trials.csv
+/*_best_params.json
+/*_history.html
+/*_importances.html
+
+# Original experiment output locations
+/trained_models/
+/ckpts_student*/
+/*_ckpts/
+/losses/
 /results.txt
-/kd_tune_small_trials.csv
-/kd_tune_small_best_params.json
-/kd_tune_small_history.html
-/kd_tune_small_importances.html
-/predictions_jpg
-/predictions_jpg.bak
-/predictions_meta_zhou100_jpg
-/predictions_meta_zhou100_jpg.bak
-/predictions_unet_meta_zhou_subset_jpg
-/hyperparam_tuning
+/predictions*_jpg*/
+/hyperparam_tuning/

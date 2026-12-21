@@ -1,0 +1,17 @@
+# Install a matching torch and torchvision build for your hardware first.
+torch==2.7.1
+torchvision==0.22.1
+transformers==4.51.3
+segmentation-models-pytorch==0.5.0
+numpy>=1.26,<2.3
+scipy>=1.12
+Pillow>=9.5,<12
+h5py>=3.10
+opencv-python>=4.9,<4.13
+matplotlib>=3.8
+tqdm>=4.66
+
+# Hyperparameter studies and plots
+optuna>=4
+pandas>=2
+plotly>=5
