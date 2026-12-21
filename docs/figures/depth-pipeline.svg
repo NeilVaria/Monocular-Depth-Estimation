@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="444" viewBox="0 0 1040 444" role="img" aria-labelledby="title desc">
+  <title id="title">From three depth teachers to a single RGB student</title>
+  <desc id="desc">Teachers predict depth from RGB. FusionNet learns from calibrated teacher maps and sparse LiDAR. A student trains on RGB with fused depths and Depth Anything features as targets. Only this student runs on a new image.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#675d80"/>
+    </marker>
+    <style>
+      text{font-family:Arial,sans-serif;text-anchor:middle}
+      .section{font-size:16px;font-weight:bold;letter-spacing:2px;text-anchor:start;fill:#5d477a}
+      .main{font-size:21px;font-weight:bold;fill:#231a3a}
+      .note{font-size:17px;fill:#554e6b}
+      .arrow{fill:none;stroke:#675d80;stroke-width:2.5;marker-end:url(#arrow)}
+      .input{fill:#fff;stroke:#cfc9df;stroke-width:1.5}
+    </style>
+  </defs>
+  <rect width="1040" height="444" rx="15" fill="#f7f6fc"/>
+  <text x="32" y="35" class="section">01   BUILD THE TRAINING TARGETS</text>
+  <rect x="32" y="56" width="153" height="84" rx="9" class="input"/>
+  <text x="108" y="93" class="main">KITTI</text>
+  <text x="108" y="118" class="note">RGB frame</text>
+  <path d="M185 98H222" class="arrow"/>
+  <rect x="225" y="56" width="210" height="84" rx="9" fill="#e9dffb"/>
+  <text x="330" y="93" class="main">Three teachers</text>
+  <text x="330" y="118" class="note">One map per model</text>
+  <path d="M435 98H472" class="arrow"/>
+  <rect x="475" y="56" width="273" height="84" rx="9" fill="#e9dffb"/>
+  <text x="611" y="93" class="main">Calibration + FusionNet</text>
+  <text x="611" y="118" class="note">Supervised by sparse LiDAR</text>
+  <path d="M748 98H785" class="arrow"/>
+  <rect x="788" y="56" width="220" height="84" rx="9" fill="#ffe6c5"/>
+  <text x="898" y="93" class="main">Fused depth</text>
+  <text x="898" y="118" class="note">Metres per pixel</text>
+  <text x="32" y="192" class="section">02   TRAIN ONE STUDENT</text>
+  <path d="M330 140V209" class="arrow"/>
+  <path d="M898 140V209" class="arrow"/>
+  <rect x="32" y="212" width="153" height="82" rx="9" class="input"/>
+  <text x="108" y="247" class="main">Same RGB</text>
+  <text x="108" y="272" class="note">Model input</text>
+  <rect x="225" y="212" width="210" height="82" rx="9" fill="#ffe6c5"/>
+  <text x="330" y="247" class="main">Teacher features</text>
+  <text x="330" y="272" class="note">Depth Anything V2</text>
+  <path d="M435 253H472" class="arrow"/>
+  <rect x="475" y="212" width="273" height="82" rx="9" fill="#d1eee9"/>
+  <text x="611" y="247" class="main">Student training</text>
+  <text x="611" y="272" class="note">Depth + feature + Gram loss</text>
+  <rect x="788" y="212" width="220" height="82" rx="9" fill="#ffe6c5"/>
+  <text x="898" y="247" class="main">Depth target</text>
+  <text x="898" y="272" class="note">Saved in HDF5</text>
+  <path d="M788 253H751" class="arrow"/>
+  <path d="M108 294V316H538V297" class="arrow"/>
+  <path d="M685 294V333" class="arrow"/>
+  <rect x="0" y="336" width="1040" height="108" rx="14" fill="#251a41"/>
+  <text x="32" y="396" class="section" style="fill:#e0cdff">03   INFERENCE</text>
+  <g font-size="21" font-weight="bold" fill="#fff">
+    <text x="330" y="397">New RGB frame</text>
+    <rect x="475" y="357" width="273" height="66" rx="9" fill="#91e4d5"/>
+    <text x="611" y="397" class="main">Trained student</text>
+    <text x="898" y="397">Depth map</text>
+  </g>
+  <path d="M437 390H465M455 382L465 390 455 398M758 390H786M776 382L786 390 776 398" fill="none" stroke="#fff" stroke-width="3"/>
+</svg>
